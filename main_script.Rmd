@@ -1,0 +1,549 @@
+---
+title: "Ecological Determinants of Phenotypic Variation"
+author: "Salloni Surve"
+date: "`r Sys.Date()`"
+output:
+  html_document: null
+  theme: readable
+  toc: true
+  toc_depth: 5
+  toc_float: true
+  highlight: tango
+  code_folding: show
+  number_sections: true
+  pdf_document: default
+subtitle: A Longitudinal Study of Soay Sheep using Generalized Linear Mixed Models
+  (GLMMs)
+---
+
+# Introduction
+
+Traditionally, evolutionary theory suggests that larger body size is a selective advantage for survival in harsh environments ("Big is Best"). However, long-term data from the University of Edinburgh’s St. Kilda Soay Sheep Project has revealed a surprising paradox: the sheep of the St. Kilda archipelago are actually shrinking. Since the mid-1980s, the average body mass has decreased by approximately 5%.
+
+Research published in the journal Science suggests that global climate change—specifically manifested through the North Atlantic Oscillation (NAO), is the primary driver. As winters become shorter and milder (positive NAO phases), the selection pressure for "size" is relaxed. Smaller lambs, which previously would not have survived the winter, are now reaching adulthood. This ecological shift effectively lowers the average body mass of the entire population.
+
+## Research Objectives
+
+This study seeks to quantify these shifts by analyzing 8,928 longitudinal observations. I aim to answer:
+
+**Climatic Influence**: To what extent does the NAO index predict individual body mass?
+
+**Growth Dynamics**: How do age and sex interact to determine growth trajectories?
+
+**Density Dependence**: Does population size create competitive pressure on body mass?
+
+**Individual Variation**: How much phenotypic variation is attributable to individual identity vs. environmental factors?
+
+## Rationale for This Study
+
+I chose to replicate this analysis because it was famously featured by the BBC as a benchmark for climate change communication. By utilizing Generalized Linear Mixed Models (GLMMs), I can practice translating complex ecological datasets into impactful scientific narratives, demonstrating a "Forward Deployed" approach to bioinformatics and data integrity.
+
+<p align="center">
+
+![](ship.png)
+
+</p>
+
+# Loading Libraries
+
+```{r libraries, message=FALSE, warning=FALSE}
+#loading libraries to be used for the analysis
+library(vroom)
+library(Hmisc)
+library(dplyr)
+library(tidyverse)
+library(ggpubr)
+library(performance)
+library(fitdistrplus)
+library(glmmTMB)
+library(DHARMa)
+library(ggeffects)
+```
+
+# Loading data
+
+I have got 2 data sets-
+
+1.  The strength of the NAO
+
+2.  The sheep mass data
+
+```{r load data, message=FALSE, warning=FALSE}
+#install.packages("here") 
+library(here)
+# assigning a vector for sheep mass data
+
+sheep_mass <- vroom(here("data", "mass_data.tsv"))
+
+# assigning a vector for NAO Strenght data.
+
+nao_stren <- vroom(here("data", "NAO_data.tsv"))
+
+```
+
+**For my analysis I will first be looking at the relationship in individual data sets and then between combined dataframe.**
+
+# The Strenght of NAO Data-set
+
+## Understanding the structure of the NAO data
+
+```{r NAO structure, message=FALSE, warning=FALSE}
+#looking at the structure of the data
+str(nao_stren)
+```
+
+```{r NAO head, message=FALSE, warning=FALSE}
+# looking at the data
+head(nao_stren)
+```
+
+```{r NAO summarise, message=FALSE, warning=FALSE}
+# summarizing the data
+describe(nao_stren)
+
+```
+
+## Data visualisation
+
+Since our central hypothesis suggests that climate fluctuations drive changes in sheep body mass, we must first visualize the variance in the North Atlantic Oscillation (NAO) index over time.
+
+By plotting the annual mean strength, we can identify 'harsh' vs. 'mild' winter clusters. This visualization serves as the 'independent variable' context—proving that the environmental pressure is not constant, which justifies our later use of NAO as a fixed effect in the mixed-effects model.
+
+```{r nao x year, message=FALSE, warning=FALSE}
+
+# Figure 1: Mean Annual Strength of the NAO (1980–2020)
+# Calculate yearly mean NAO
+NAO_mean <- nao_stren %>%
+  group_by(year) %>%
+  summarise(mean_nao = mean(NAO, na.rm = TRUE))
+
+nao_stren <- nao_stren %>%
+  left_join(NAO_mean, by = "year")
+
+# Visualising the mean strenght of NAO over the years
+ggplot(data = nao_stren, aes(x = year, y = mean_nao )) +
+  geom_smooth(col = "darkorange") +
+  geom_point() +
+  theme_light() +
+  labs(title = "Figure 1: Mean Strength of NAO per Year", 
+       subtitle = "Tracking climatic fluctuations in the North Atlantic (1980-2020)",
+       x = "Year",
+       y = "Mean Strength of NAO"
+  )
+       
+
+```
+
+# The Sheep Mass Data Set
+
+## Understanding the structure of the Sheep Mass data
+
+```{r mass structure, message=FALSE, warning=FALSE}
+#looking at the structure of the data
+str(sheep_mass)
+```
+
+```{r mass head, message=FALSE, warning=FALSE}
+# looking at the data
+head(sheep_mass)
+```
+
+```{r mass summary, message=FALSE, warning=FALSE}
+# summarising the data
+describe(sheep_mass)
+```
+
+I can observe that the `sex` and `site` are categorical values, but here they are not noted as such. While looking at the structure of the data I noticed weight is a character value. I can also see that the only column with missing values is `weight`. The n_babies column also has observations for male sheeps, this is biologically incorrect.
+
+## Data Cleaning and Manipulation
+
+### Changing categorical values
+
+```{r variable type, message=FALSE, warning=FALSE}
+#changing column to factorial data type
+sheep_mass$sex <- as.factor(sheep_mass$sex)
+sheep_mass$site <- as.factor(sheep_mass$site)
+
+#changing column to numeric data type
+sheep_mass$weight <- as.numeric(sheep_mass$weight)
+
+```
+
+### Removing missing values
+
+```{r na remove, message=FALSE, warning=FALSE}
+# na removal
+na_sheep <- 
+  sheep_mass %>%
+  drop_na(weight)
+
+
+```
+
+### Replacing Male birthing value
+
+```{r male birth}
+# Replacing all values to zero
+na_sheep <- na_sheep %>%
+  mutate(n_babies = ifelse(sex == "m", 0, n_babies))
+```
+
+```{r data check, message=FALSE, warning=FALSE}
+#Checking the data for changes
+str(na_sheep)
+describe(na_sheep)
+```
+
+## Data Visualisation
+
+### Changes in Weight by Years
+
+```{r weight x year, message=FALSE, warning=FALSE}
+
+# Figure 2: Longitudinal Weight Trends
+
+# Preparing data by calculating annual means directly within a pipe and visualising it
+
+na_sheep %>%
+  group_by(year) %>%
+  summarise(mean_weight = mean(weight, na.rm = TRUE)) %>%
+  ggplot(aes(x = year, y = mean_weight)) +
+  geom_point(alpha = 0.6, size = 2) +
+  geom_smooth(method = "loess", col = "darkorange", fill = "gray80", alpha = 0.5) +
+  theme_light(base_size = 12) +
+  labs(
+    title = "Figure 2: Annual Progression of Sheep Body Mass",
+    subtitle = "Observed mean weight fluctuations across the study period (St. Kilda)",
+    x = "Year",
+    y = "Mean Body Mass (kg)",
+    caption = "Orange line represents a LOESS smoothed trend with 95% confidence interval"
+  ) +
+  theme(
+    plot.title = element_text(face = "bold"),
+    panel.grid.minor = element_blank()
+  )
+```
+
+Figure 2 illustrates the temporal shift in the population's phenotype. While there is a visible upward trend in the early years of the study, the subsequent downward trajectory aligns with the 'shrinking sheep' phenomenon reported in literature. This visual evidence supports the need for further investigation into whether these fluctuations correlate with the climatic indices (NAO) established in Figure 1.
+
+### Changes in the Population size over the years
+
+```{r pop graph, message=FALSE, warning=FALSE}
+# Figure 3: Population Dynamics
+
+# Visualizing annual census fluctuations to check for density dependence.
+# Note: Higher population density often correlates with lower average body mass.
+
+ggplot(na_sheep, aes(x = year, y = pop_size)) +
+  geom_point(size = 2, alpha = 0.7) +
+  geom_smooth(method = "loess", col = "darkorange", fill = "gray90", alpha = 0.4) +
+  theme_light(base_size = 12) +
+  labs(
+    title = "Figure 3: Longitudinal Census of the St. Kilda Soay Sheep",
+    subtitle = "Annual fluctuations in total population size (1980–2020)",
+    x = "Year",
+    y = "Total Population Size (Count)",
+    caption = "Data source: St. Kilda Soay Sheep Project"
+  ) +
+  theme(
+    plot.title = element_text(face = "bold", size = 14),
+    panel.grid.minor = element_blank()
+  )
+```
+
+Figure 3 presents the population census over the duration of the study. The significant fluctuations observed—characterized by rapid growth followed by 'crashes'—are typical of the Soay sheep on Hirta. This instability is a critical component of our analysis; it allows us to test if the 'shrinking' phenomenon is purely climate-driven (NAO) or if it is exacerbated by periods of high population density, where resource competition is at its peak
+
+### Relationship between population size and weight
+
+```{r wght x pop, message=FALSE, warning=FALSE}
+# Figure 4: Density Dependence Analysis 
+
+# making a dataframe with mean weight of sheep by year.
+mean_sheep_weight <- na_sheep %>%
+  group_by(year) %>%
+  summarise(mean_weight = mean(weight, na.rm = TRUE))
+
+# combining with OG data set
+sheep_mass_with_mean <- na_sheep %>%
+  left_join(mean_sheep_weight, by = "year")
+
+
+ggplot(sheep_mass_with_mean, aes(x = pop_size, y = mean_weight)) +
+  geom_point(alpha = 0.6, size = 2) +
+  geom_smooth(method = "lm", col = "darkorange", fill = "gray90") +
+  theme_light(base_size = 12) +
+  labs(
+    title = "Figure 4: Impact of Population Density on Body Mass",
+    subtitle = "Testing for resource competition: Mean annual weight vs. total census count",
+    x = "Population Size (Density)",
+    y = "Mean Annual Body Mass (kg)"
+  ) +
+  theme(plot.title = element_text(face = "bold"))
+```
+
+
+
+# Combined Data set
+
+## Visualisation
+
+```{r data merge, message=FALSE, warning=FALSE}
+# Combining both data sets by the year column
+merge_sheep_nao <- merge(sheep_mass_with_mean, nao_stren, by = "year")
+
+```
+
+```{r nao x weight}
+# Figure 5: Climatic Drivers of Phenotypic Change 
+
+ggplot(merge_sheep_nao, aes(x = mean_nao, y = mean_weight)) +
+  geom_point(size = 2.5, alpha = 0.7, color = "black") +
+  geom_smooth(method = "loess", col = "darkorange", fill = "gray90") +
+  theme_light(base_size = 12) +
+  labs(
+    title = "Figure 5: Influence of NAO on Individual Fitness",
+    subtitle = "Correlation between North Atlantic Oscillation index and annual mean weight",
+    x = "Mean NAO Index (Winter Severity)",
+    y = "Mean Annual Body Mass (kg)",
+    caption = "LOESS smooth highlights the non-linear response to climatic variability"
+  ) +
+  theme(plot.title = element_text(face = "bold"))
+```
+
+The relationship between population density and weight (Figure 4) suggests a significant negative pressure; as the population increases, average body mass tends to decline, likely due to limited grazing resources.
+
+Furthermore, Figure 5 demonstrates the influence of the NAO. While the trend shows a general relationship between climatic severity and weight, the fluctuations suggest that sheep fitness is a 'multi-driver' issue—influenced by both the immediate winter environment and long-term population cycles.
+
+# Checking distribution of the Weight Data and Error Structure
+
+```{r histo norm, message=FALSE, warning=FALSE}
+
+# Figure 6: Normality and Error Structure
+
+# 1. Summary Statistics for Normal Curve Overlay
+d_summary <- na_sheep %>% 
+  group_by(sex) %>% 
+  summarise(
+    weight_m = mean(weight, na.rm = TRUE),
+    weight_sd = sd(weight, na.rm = TRUE)
+  )
+
+# 2. Visualization with Normal Distribution Overlays
+# 2. Plotting - notice the change in how stat_function is called
+na_sheep %>% 
+  ggplot(aes(x = weight)) + # ggplot only looks for 'weight' here
+  geom_histogram(aes(y = ..density.., fill = sex), bins = 30, color = "white", alpha = 0.7) +
+  facet_wrap(~ sex, labeller = as_labeller(c("f" = "Female", "m" = "Male"))) +
+  
+  # Normal curve for Females
+  stat_function(data = filter(na_sheep, sex == "f"),
+                fun = dnorm, 
+                args = list(mean = d_summary$weight_m[d_summary$sex == "f"], 
+                            sd = d_summary$weight_sd[d_summary$sex == "f"]),
+                color = "black", linewidth = 1) +
+  
+  # Normal curve for Males
+  stat_function(data = filter(na_sheep, sex == "m"),
+                fun = dnorm, 
+                args = list(mean = d_summary$weight_m[d_summary$sex == "m"], 
+                            sd = d_summary$weight_sd[d_summary$sex == "m"]),
+                color = "black", linewidth = 1) +
+  
+  theme_light() +
+  labs(title = "Figure 6: Normality of Weight by Sex",
+       x = "Weight (kg)", y = "Density")
+
+```
+
+In Figure 6, we examine the error structure of our primary response variable. Validating the assumption of normality is a prerequisite for our subsequent Generalized Linear Mixed Model (GLMM). The histograms for both sexes align closely with the overlaid normal distribution curves, confirming that the body mass data is not heavily skewed. This result validates our decision to treat 'Body Mass' as a Gaussian-distributed variable in the final analysis.
+
+## Plotting a QQ plot
+
+```{r QQ plot, message=FALSE, warning=FALSE}
+# Figure 7: Quantile-Quantile (Q-Q) Analysis
+
+# Using ggpubr to visualize how well our data fits a normal distribution
+ggqqplot(na_sheep, x = "weight", color = "sex", 
+         palette = c("#FC8D62", "#8DA0CB"),
+         ggtheme = theme_light()) +
+  labs(
+    title = "Figure 7: Normal Q-Q Plot of Body Mass by Sex",
+    subtitle = "Points following the diagonal line indicate a normal distribution",
+    x = "Theoretical Quantiles",
+    y = "Sample Quantiles (Body Mass)"
+  ) +
+  theme(
+    plot.title = element_text(face = "bold"),
+    legend.position = "top"
+  )
+```
+
+Overall, this Q-Q plot and the histograms suggest the data is close to being normally distributed, though there may be some slight deviations from a perfect normal distribution. But fitting a GLM with a Gaussian model should not be a problem.
+
+# Fitting a Generalised Linear Model (GLM)
+
+```{r GLM, message=FALSE, warning=FALSE}
+#fit a model
+sheep_model <- glm(weight ~  n_babies + pop_size + age : sex + mean_nao, data = merge_sheep_nao, family = gaussian)
+summary(sheep_model)
+check_model(sheep_model)
+```
+
+# Fitting a Generalised Linear Mixed Model (GLMM)
+
+```{r glm fit}
+# Fitting the GLMM with the full interaction term
+sheep_glmm <- glmmTMB(weight ~ pop_size + n_babies + mean_nao + age * sex + (1|site) + (1|ID), 
+                      data = merge_sheep_nao,
+                      family = gaussian) # Explicitly stating the distribution you proved earlier
+
+# Summary of the GLMM model
+summary(sheep_glmm)
+```
+
+The initial GLMM analysis reveals that climatic variability (NAO) and age are primary predictors of body mass in the St. Kilda Soay sheep population ($p < 0.001$). While sex-specific growth trajectories are evident, the strong positive correlation with the NAO index supports the hypothesis that large-scale environmental oscillations significantly dictate phenotypic expression. However, while individual variation (Random Effect: ID) remains a substantial component of the model, variables such as geographical site and the number of offspring produced showed no significant correlation with annual weight.
+
+To improve model parsimony, I performed a Backward Elimination process based on these initial variance components and p-values. Because reproductive effort (n_babies) and location (site) contributed negligible explanatory power, they were removed to reduce overfitting. The following "redo" represents a refined, parsimonious GLMM designed to isolate the core drivers of body mass—Climate (NAO), Density (Population Size), and Demographics (Age/Sex)—ensuring a more statistically robust and interpretable set of results.
+
+```{r glm redo}
+
+# Number of babies and site of observation doesn't show much effect. so removing them from my model.
+# Also removing interaction between age and sex
+
+# Refitting the model
+re_sheep_glmm <- glmmTMB(weight ~ pop_size + mean_nao + age + sex + (1|ID), 
+                         data = merge_sheep_nao)
+
+
+# Summary of the GLMM model
+summary(re_sheep_glmm)
+
+# Seems like a good fit.
+
+```
+
+The refined, parsimonious model confirms that the "shrinking sheep" phenomenon is a complex interplay of environmental and demographic factors. By removing non-significant noise, the final GLMM highlights that Climate (NAO) remains the most influential external driver, with milder North Atlantic winters directly correlating to higher average body mass.
+
+## Assessing GLMM model
+
+To ensure the reliability of the findings, I utilized the DHARMa package to perform residual diagnostics. The initial Gaussian model showed minor deviations in the Kolmogorov-Smirnov (KS) and Outlier tests, suggesting potential non-normality in the error structure. To address this, I explored alternative distributions, including Gamma and Log-normal families.
+
+```{r DHARMa}
+# Figure 8: DHARMa Residual Diagnostics
+## simulate the residuals from the model
+re_sheep_glmm_sim <- simulateResiduals(re_sheep_glmm, n = 1000)
+
+##plot out the residuals
+plot(re_sheep_glmm_sim)
+mtext("Figure 8: DHARMa Residual Diagnostics for Refined GLMM", outer = TRUE, line = -2, cex = 1.2, font = 2)
+
+```
+
+The KS test p-value suggests the residuals are not normally distributed, which may indicate model misspecification.The outlier test suggesting the presence of outliers or influential points that the model is not accounting for well. I will try alternative model families.
+
+```{r dharma redo}
+# Figure 9: DHARMa Residuals for Gamma Model
+# family gamma
+gamma_sheep <- glmmTMB(weight ~ pop_size + mean_nao + age + sex + (1|ID), 
+                       data = merge_sheep_nao, family = Gamma(link = "log"))
+
+gamma_sheep_sim <- simulateResiduals(gamma_sheep, n = 1000)
+
+##plot out the residuals
+plot(gamma_sheep_sim)
+mtext("Figure 9: DHARMa Residual Diagnostics (Gamma Family)", outer = TRUE, line = -2, cex = 1.2, font = 2)
+
+```
+
+```{r dharma redo2}
+
+# Figure 10: DHARMa Residuals for Log-normal Model
+# Log-normal Distribution
+log_sheep <- glmmTMB(weight ~ pop_size + mean_nao + age + sex + (1|ID), 
+                     data = merge_sheep_nao, family = gaussian(link = "log"))
+
+log_sheep_sim <- simulateResiduals(log_sheep, n = 1000)
+
+##plot out the residuals
+plot(log_sheep_sim)
+mtext("Figure 10: DHARMa Residual Diagnostics (Log-normal)", outer = TRUE, line = -2, cex = 1.2, font = 2)
+
+```
+
+Despite significant p-values in the DHARMa KS and outlier tests, further evaluation using Gamma and Log-normal families did not yield a superior residual fit. Given the large sample size ($n = 8,928$), these deviations are expected and do not undermine the model's structural integrity. Consequently, the Gaussian identity-link model was retained as the most robust and biologically interpretable framework for this analysis.
+
+## Visual Check of the Model fit
+
+```{r visual check, message=FALSE, warning=FALSE}
+
+# Figure 11: Goodness-of-Fit Assessment
+
+# add in the predicted values from the model:
+merge_sheep_nao$predicted <- predict(re_sheep_glmm,
+                                     data = merge_sheep_nao,
+                                     type = "response")
+
+##plot the predicted against the observed
+ggplot(merge_sheep_nao, aes(x = weight,
+                            y = predicted)) +
+  geom_point(col = "grey", alpha = 0.4) +
+  geom_abline(slope = 1, intercept = 0, col = "darkorange", linewidth = 1) +
+  theme_light(base_size = 12) +
+  labs(
+    title = "Figure 11: Goodness-of-Fit Assessment",
+    subtitle = "Observed body mass vs. Model-predicted values",
+    x = "Observed Body Mass (kg)",
+    y = "Predicted Body Mass (kg)",
+    caption = "The orange line represents the 1:1 identity line for perfect prediction."
+  ) +
+  theme(
+    plot.title = element_text(face = "bold"),
+    panel.grid.minor = element_blank()
+  )
+```
+
+## Plotting the predictor variables
+
+```{r ggeffects}
+# Figure 12: Predictive Effects of Climate and Density
+# Generate predictions for mean_nao and pop_size effect
+gge_nao <- ggpredict(sheep_glmm, terms = c("mean_nao", "pop_size"))
+
+##plot the results
+
+plot(gge_nao) + 
+  theme_light(base_size = 12) +
+  labs(
+    title = "Figure 12: Predicted Influence of NAO and Density",
+    subtitle = "Interaction between climatic cycles and population size on body mass",
+    x = "Mean NAO Index (Winter Severity)",
+    y = "Predicted Body Mass (kg)",
+    caption = "Lines represent predicted weight across different population density levels."
+  ) +
+  theme(
+    plot.title = element_text(face = "bold"),
+    panel.grid.minor = element_blank()
+  )
+
+```
+
+# Results and Conclusion
+
+The final parsimonious GLMM identifies the following key drivers of phenotypic variation in the St. Kilda Soay sheep:
+
+1. *Climatic Effect (NAO):* The North Atlantic Oscillation index is the strongest external predictor of body mass ($p < 2e-16$). Higher NAO values correlate with increased weight, supporting the hypothesis that milder winters relax the selection pressure for large body size.
+2. *Population Size:* There is a significant positive correlation between census count and weight ($p = 2.73e-15$). This suggests that during the study period, environmental quality was sufficient to support both higher density and increased mass.
+3. *Demographics (Age and Sex):* Body mass increases significantly with age ($p < 2e-16$), with males exhibiting a consistent weight advantage over females ($p = 0.0058$).
+4. *Reproductive Effort:* The number of offspring produced (n_babies) showed no significant effect on annual weight ($p = 0.87$), indicating that individual survival and growth are more influenced by environmental factors than immediate reproductive costs in this population.
+5. *Individual Variation:* Individual identity (ID) accounts for a substantial portion of the random variance (Variance = 0.314), emphasizing the role of genetic and micro-environmental factors in determining sheep fitness.
+
+# Conclusion
+
+While the DHARMa diagnostics revealed minor deviations from normality, the Gaussian GLMM remains the most effective tool for capturing the complex dynamics of this population. Ultimately, the data confirms that *climatic oscillations (NAO)* and *demographic factors* are the primary forces dictating the "shrinking sheep" phenomenon, providing a clear link between global climate patterns and local phenotypic change.
+
+
+<p align="center">
+
+![](ship2.jpg)
+
+</p>
